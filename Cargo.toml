@@ -1,0 +1,39 @@
+[package]
+name = "thermal-bridge"
+version = "1.0.0"
+edition = "2021"
+description = "ThermalBridge: local, open-source silent print agent for thermallabelmaker.com"
+license = "MIT"
+repository = "https://github.com/thermallabelmaker/thermal-bridge"
+
+[lib]
+name = "thermal_bridge"
+path = "src/lib.rs"
+
+[[bin]]
+name = "thermal-bridge"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "form"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time", "fs", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+getrandom = "0.3"
+sha2 = "0.10"
+dirs = "6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Printing", "Win32_Graphics_Gdi", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,88 @@
+name: ThermalBridge release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-14, target: aarch64-apple-darwin }
+          - { os: macos-14, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: windows-latest, target: aarch64-pc-windows-msvc }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    env:
+      TLM_EXTENSION_ID: ${{ vars.TLM_EXTENSION_ID || 'afcgegnihogpkfelchcjlcdhocipille' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo test
+        if: matrix.target != 'x86_64-apple-darwin' && matrix.target != 'aarch64-pc-windows-msvc'
+      - run: cargo build --release --target ${{ matrix.target }}
+      - name: Sign Windows binary (optional Authenticode)
+        if: runner.os == 'Windows' && env.WIN_CERT_PFX_BASE64 != ''
+        shell: pwsh
+        env:
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:WIN_CERT_PFX_BASE64))
+          signtool sign /f cert.pfx /p "$env:WIN_CERT_PASSWORD" /tr http://timestamp.digicert.com /td sha256 /fd sha256 "target/${{ matrix.target }}/release/thermal-bridge.exe"
+          Remove-Item cert.pfx -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/thermal-bridge*
+
+  package:
+    needs: build
+    runs-on: macos-14
+    permissions: { contents: write }
+    env:
+      HAS_APPLE_CERT: ${{ secrets.APPLE_CERT_P12_BASE64 != '' }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist }
+      - name: macOS universal binary
+        run: |
+          mkdir -p out
+          lipo -create dist/aarch64-apple-darwin/thermal-bridge dist/x86_64-apple-darwin/thermal-bridge -output out/thermal-bridge
+          chmod +x out/thermal-bridge
+      # Signing + notarization need an Apple Developer ID; add these secrets to enable:
+      # APPLE_CERT_P12_BASE64, APPLE_CERT_PASSWORD, APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD
+      - name: Sign and notarize (optional)
+        if: env.HAS_APPLE_CERT == 'true'
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          echo "$APPLE_CERT_P12_BASE64" | base64 --decode > cert.p12
+          security create-keychain -p ci build.keychain
+          security import cert.p12 -k build.keychain -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k ci build.keychain
+          security list-keychains -s build.keychain
+          security unlock-keychain -p ci build.keychain
+          codesign --force --options runtime --timestamp --sign "Developer ID Application" out/thermal-bridge
+          ditto -c -k out/thermal-bridge out/notarize.zip
+          xcrun notarytool submit out/notarize.zip --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+      - name: Zip
+        run: |
+          (cd out && zip ../ThermalBridge-macos-universal.zip thermal-bridge)
+          (cd dist/x86_64-pc-windows-msvc && zip ../../ThermalBridge-windows-x64.zip thermal-bridge.exe)
+          (cd dist/aarch64-pc-windows-msvc && zip ../../ThermalBridge-windows-arm64.zip thermal-bridge.exe)
+          (cd dist/x86_64-unknown-linux-gnu && chmod +x thermal-bridge && tar czf ../../ThermalBridge-linux-x64.tar.gz thermal-bridge)
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            ThermalBridge-macos-universal.zip
+            ThermalBridge-windows-x64.zip
+            ThermalBridge-windows-arm64.zip
+            ThermalBridge-linux-x64.tar.gz
